@@ -3425,6 +3425,14 @@ body[data-theme="dark"] #app .jor-fase.ok .jor-num { background: #2a5a85; color:
 
 <button class="mascot-float" id="mascotFloatBtn" type="button" aria-label="Chamar o mascote Guri para uma dica"></button>
 
+<!-- Controle por cabo USB (controle_serial.js simula um gamepad em navigator.getGamepads() via Web Serial) -->
+<button id="btnConectarControle" type="button"
+  style="position:fixed;left:16px;bottom:16px;z-index:2147483000;padding:10px 16px;border:0;border-radius:999px;background:#1e3a8a;color:#fff;font:600 15px system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.25);">
+  Conectar controle (USB)
+</button>
+<script src="controle_serial.js?v=4"></script>
+<script src="navegacao_controle.js?v=4"></script>
+
 <script>
 
 /* =========================================================
@@ -6885,11 +6893,11 @@ function iniciarMusicaDoLogout() {
   });
 }
 
-/* Controle por joystick/gamepad: analógico navega, clique no analógico seleciona e B volta. */
+/* Controle por joystick/gamepad: analógico navega pela tela (cima/baixo/esquerda/direita), clique no analógico (0, L3=10, R3=11) seleciona, B ou segurar o clique 1 s volta. */
 function initGamepadControls() {
   if (!('getGamepads' in navigator)) return;
-  let previous = [];
-  let lastAxisMove = 0;
+  // Passo por empurrao, trava no clique, segurar clique = voltar: navegacao_controle.js
+  const lerControle = window.NavControle.criar();
   const markGamepadFocus = element => {
     document.querySelectorAll('.accessibility-focus').forEach(item => item.classList.remove('accessibility-focus'));
     element?.classList.add('accessibility-focus');
@@ -6899,56 +6907,42 @@ function initGamepadControls() {
   const poll = timestamp => {
     const pad = [...(navigator.getGamepads?.() || [])].find(Boolean);
     if (pad) {
-      const pressed = index => Boolean(pad.buttons[index]?.pressed);
-      const rising = index => pressed(index) && !previous[index];
-      const targets = () => {
-        const dialog = document.querySelector('.confirm-dialog');
-        return [...(dialog ? dialog.querySelectorAll('button:not([disabled])') : document.querySelectorAll(
-          '#app button:not([disabled]), #app [role="button"]:not([aria-disabled="true"]), #app input:not([disabled]), #app select:not([disabled]), #app textarea:not([disabled])'
-        ))].filter(element => element.offsetParent !== null);
-      };
+      const ev = lerControle(pad, timestamp);
+      // Teclado circular: o angulo do joystick escolhe a tecla (roda de armas).
+      window.NavControle.passoRoda(pad, timestamp, ev);
+      const targets = () => [...document.querySelectorAll(
+        '#app button:not([disabled]), #app [role="button"]:not([aria-disabled="true"]), #app input:not([disabled]), #app select:not([disabled]), #app textarea:not([disabled])'
+      )].filter(element => element.offsetParent !== null);
 
       const dialog = document.querySelector('.confirm-dialog');
       if (dialog) {
         const dialogTargets = [...dialog.querySelectorAll('button:not([disabled])')];
-        if (rising(0) || rising(10)) {
+        if (ev.clicar) {
           const active = dialog.contains(document.activeElement)
             ? document.activeElement
             : dialogTargets[0];
           active?.click();
         }
-        if (rising(1)) {
+        if (ev.voltar) {
           dialog.querySelector('.confirm-dialog-cancel')?.click();
         }
-        if (timestamp - lastAxisMove > 180 && dialogTargets.length) {
-          const x = pad.axes[0] || 0;
-          const y = pad.axes[1] || 0;
-          const direction = Math.abs(x) > 0.4 || Math.abs(y) > 0.4;
-          if (direction) {
-            const current = dialogTargets.indexOf(document.activeElement);
-            const next = current < 0 ? 0 : (current + 1) % dialogTargets.length;
-            dialogTargets[next].focus();
-            markGamepadFocus(dialogTargets[next]);
-            lastAxisMove = timestamp;
+        if (ev.mover) {
+          const next = window.NavControle.moverCiclo(ev.mover, dialogTargets);
+          if (next) {
+            next.focus();
+            markGamepadFocus(next);
           }
         }
-        previous = pad.buttons.map(button => Boolean(button.pressed));
         requestAnimationFrame(poll);
         return;
       }
 
-      if (rising(0) || rising(10)) {
+      if (ev.clicar) {
         const splash = document.getElementById('splashScreen');
         const splashVisible = splash && !splash.classList.contains('splash-hidden')
           && splash.style.display !== 'none';
         if (splashVisible) {
           splash.click();
-        } else if (document.querySelector('.confirm-dialog')) {
-          const dialog = document.querySelector('.confirm-dialog');
-          const active = dialog.contains(document.activeElement)
-            ? document.activeElement
-            : dialog.querySelector('button:not([disabled])');
-          active?.click();
         } else if (STATE.screen === 'carouselMode') {
           activateMarkedCarouselTarget();
         } else {
@@ -6963,30 +6957,21 @@ function initGamepadControls() {
           }
         }
       }
-      if (rising(1)) {
-        const dialogCancel = document.querySelector('.confirm-dialog-cancel');
-        if (dialogCancel) {
-          dialogCancel.click();
-        } else if (STATE.screen === 'carouselMode') {
-          // No carrossel, B não abandona a tela.
+      if (ev.voltar) {
+        if (STATE.screen === 'carouselMode') {
+          // No carrossel, voltar não abandona a tela.
         } else if (STATE.screen !== 'home') {
           go('home');
         }
       }
-      if (timestamp - lastAxisMove > 180) {
-        const x = pad.axes[0] || 0;
-        const y = pad.axes[1] || 0;
-        const direction = Math.abs(x) > 0.4 ? (x > 0 ? 1 : -1) : Math.abs(y) > 0.4 ? (y > 0 ? 1 : -1) : 0;
-        if (direction) {
-          const list = STATE.screen === 'carouselMode' ? carouselControls() : targets();
-          const current = list.indexOf(document.activeElement);
-          const next = current < 0 ? 0 : (current + direction + list.length) % list.length;
-          list[next]?.focus();
-          markGamepadFocus(list[next]);
-          lastAxisMove = timestamp;
+      if (ev.mover) {
+        const list = STATE.screen === 'carouselMode' ? carouselControls() : targets();
+        const next = window.NavControle.moverEspacial(ev.mover, list);
+        if (next) {
+          next.focus();
+          markGamepadFocus(next);
         }
       }
-      previous = pad.buttons.map(button => Boolean(button.pressed));
     }
     requestAnimationFrame(poll);
   };
